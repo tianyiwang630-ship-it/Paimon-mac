@@ -441,6 +441,7 @@ export async function bootstrapManagedRuntimeForMac(
   const retries = readPositiveInt(config.maxRetries, DEFAULT_MAX_RETRIES)
   const installOptional =
     config.installOptionalPackages === true || process.env.SKILLS_MCP_INSTALL_OPTIONAL_RUNTIME === '1'
+  const expectedReleaseTag = `${config.releaseTagPrefix || DEFAULT_RELEASE_TAG_PREFIX}${appVersion}`
 
   const manifestUrl = resolveManifestUrl(config)
   if (!manifestUrl) {
@@ -465,7 +466,7 @@ export async function bootstrapManagedRuntimeForMac(
   } catch (error) {
     return {
       ok: false,
-      reason: `Failed to fetch runtime manifest. Network is required for first launch. Details: ${String(error)}`,
+      reason: `Failed to fetch runtime manifest from release tag ${expectedReleaseTag}. Network is required for first launch. Check release tag and package version consistency. Details: ${String(error)}`,
       pythonCandidates: [],
       nodePath: null,
       playwrightBrowsersPath: null,
@@ -476,7 +477,7 @@ export async function bootstrapManagedRuntimeForMac(
   if (manifest.appVersion !== appVersion) {
     return {
       ok: false,
-      reason: `Runtime manifest version mismatch: manifest=${manifest.appVersion}, app=${appVersion}`,
+      reason: `Runtime manifest version mismatch: manifest=${manifest.appVersion}, app=${appVersion}. Check release tag ${expectedReleaseTag} and package version consistency.`,
       pythonCandidates: [],
       nodePath: null,
       playwrightBrowsersPath: null,
@@ -571,6 +572,7 @@ export async function bootstrapManagedRuntimeForMac(
   log('info', `[Runtime Bootstrap] Managed runtime ready: ${runtimeHome}`)
   return runtimePaths(runtimeHome)
 }
+
 
 
 
