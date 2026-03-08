@@ -12,7 +12,8 @@
     "verify:runtimes": "node scripts/verify-bundled-runtimes.mjs",
     "electron:dev": "concurrently \"npm run dev\" \"npm run build:main -- --watch\" \"wait-on http://localhost:5173 dist/main/index.js && electron .\"",
     "electron:build": "npm run verify:runtimes && npm run build && electron-builder",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:runtime-bundles": "node scripts/build-runtime-bundles.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",
@@ -68,16 +69,6 @@
         ]
       },
       {
-        "from": "../runtime/python",
-        "to": "python"
-      },
-      {
-        "from": "../runtime/node",
-        "to": "node"
-      },
-      {"from": "../runtime/playwright-browsers", "to": "playwright-browsers"},
-      {"from": "../runtime/tools", "to": "tools"},
-      {
         "from": "../requirements.txt",
         "to": "requirements.txt"
       }
@@ -86,9 +77,50 @@
       "output": "release"
     },
     "win": {
-      "target": ["nsis"],
+      "target": [
+        "nsis"
+      ],
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "extraResources": [
+        {
+          "from": "../agent",
+          "to": "agent"
+        },
+        {
+          "from": "../skills",
+          "to": "skills"
+        },
+        {
+          "from": "../mcp-servers",
+          "to": "mcp-servers",
+          "filter": [
+            "**/*",
+            "!open-websearch/node_modules/npx",
+            "!open-websearch/node_modules/npx/**"
+          ]
+        },
+        {
+          "from": "../requirements.txt",
+          "to": "requirements.txt"
+        },
+        {
+          "from": "../runtime/python",
+          "to": "python"
+        },
+        {
+          "from": "../runtime/node",
+          "to": "node"
+        },
+        {
+          "from": "../runtime/playwright-browsers",
+          "to": "playwright-browsers"
+        },
+        {
+          "from": "../runtime/tools",
+          "to": "tools"
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -98,7 +130,10 @@
       "createStartMenuShortcut": true
     },
     "mac": {
-      "target": ["dmg", "pkg"],
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "icon": "build/icon.icns"
     },
     "pkg": {
@@ -108,8 +143,18 @@
       "installLocation": "/Applications"
     },
     "linux": {
-      "target": ["AppImage"],
+      "target": [
+        "AppImage"
+      ],
       "icon": "build/icon.png"
     }
+  },
+  "runtimeBootstrap": {
+    "githubRepo": "",
+    "releaseTagPrefix": "v",
+    "manifestNameTemplate": "runtime-manifest-${platform}-${arch}.json",
+    "installOptionalPackages": false,
+    "maxRetries": 3,
+    "timeoutMs": 120000
   }
 }

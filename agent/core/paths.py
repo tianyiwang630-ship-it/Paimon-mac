@@ -1,4 +1,4 @@
-"""Shared path helpers for asset and runtime roots."""
+﻿"""Shared path helpers for asset and runtime roots."""
 
 from __future__ import annotations
 
@@ -9,8 +9,25 @@ _ASSET_ROOT = Path(__file__).resolve().parent.parent.parent
 _DEFAULT_WINDOWS_DATA_ROOT = Path("D:/PaimonData")
 
 
+def _resolve_path(value: str) -> Path:
+    return Path(value).expanduser().resolve()
+
+
+def _resolve_executable_parent(value: str) -> Path:
+    candidate = Path(value).expanduser()
+    name = candidate.name.lower()
+    if name in {"python", "python3", "python.exe", "node", "node.exe"}:
+        return candidate.parent.resolve()
+    if candidate.suffix.lower() in {".exe", ".bin"}:
+        return candidate.parent.resolve()
+    return candidate.resolve()
+
+
 def get_asset_root() -> Path:
     """Return read-only asset root (code, skills, mcp-servers)."""
+    override = (os.environ.get("SKILLS_MCP_ASSET_ROOT") or "").strip()
+    if override:
+        return _resolve_path(override)
     return _ASSET_ROOT
 
 
@@ -20,17 +37,26 @@ def get_skills_root() -> Path:
 
 
 def get_playwright_browsers_root() -> Path:
-    """Return the bundled Playwright browsers root under assets."""
+    """Return the active Playwright browsers root."""
+    override = (os.environ.get("SKILLS_MCP_PLAYWRIGHT_BROWSERS") or "").strip()
+    if override:
+        return _resolve_path(override)
     return get_asset_root() / "playwright-browsers"
 
 
 def get_node_root() -> Path:
-    """Return the bundled Node runtime root under assets."""
+    """Return the active Node runtime root."""
+    override = (os.environ.get("SKILLS_MCP_NODE") or "").strip()
+    if override:
+        return _resolve_executable_parent(override)
     return get_asset_root() / "node"
 
 
 def get_python_root() -> Path:
-    """Return the bundled Python runtime root under assets."""
+    """Return the active Python runtime root."""
+    override = (os.environ.get("SKILLS_MCP_PYTHON") or "").strip()
+    if override:
+        return _resolve_executable_parent(override)
     return get_asset_root() / "python"
 
 
@@ -72,4 +98,4 @@ def get_runtime_root() -> Path:
         root.mkdir(parents=True, exist_ok=True)
         return root
 
-    return _ASSET_ROOT
+    return get_asset_root()

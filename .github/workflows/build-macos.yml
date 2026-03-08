@@ -1,4 +1,4 @@
-name: Build macOS Installer
+﻿name: Build macOS Installer
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
       - "v*"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-macos:
@@ -20,7 +20,7 @@ jobs:
           - runner: macos-14
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 180
     env:
       CI: "true"
     steps:
@@ -35,7 +35,6 @@ jobs:
           else
             echo "APP_DIR=." >> "$GITHUB_ENV"
           fi
-          echo "Resolved APP_DIR file saved to GITHUB_ENV"
 
       - name: Show build context
         shell: bash
@@ -44,10 +43,8 @@ jobs:
           echo "APP_DIR=${APP_DIR}"
           pwd
           ls -la
-          ls -la mcp-servers || true
-          ls -la mcp-servers/open-websearch || true
-          ls -la mcp-servers/playwright || true
           ls -la frontend || true
+          ls -la mcp-servers || true
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -90,24 +87,16 @@ jobs:
           rm -rf mcp-servers/open-websearch/node_modules/npx || true
 
           if [ -d "mcp-servers/rednote" ] && [ -f "mcp-servers/rednote/package.json" ]; then
-            echo "Building rednote MCP (if build script exists)..."
             npm run --prefix mcp-servers/rednote build --if-present
-            echo "Pruning rednote dev dependencies..."
             npm prune --prefix mcp-servers/rednote --omit dev
           fi
 
-      - name: Install macOS toolchain for bundled runtime
-        shell: bash
-        run: |
-          brew install pandoc poppler tesseract qpdf pdftk-java
-          brew install --cask --no-quarantine libreoffice
-
-      - name: Prepare bundled runtimes (python/node/playwright/tools)
+      - name: Prepare runtime core bundle inputs (python/node/playwright)
         shell: bash
         run: |
           cd "${APP_DIR}"
           rm -rf runtime/python runtime/node runtime/playwright-browsers runtime/tools
-          mkdir -p runtime/node/bin runtime/playwright-browsers runtime/python runtime/tools
+          mkdir -p runtime/node/bin runtime/playwright-browsers runtime/python
 
           if [ -z "${pythonLocation:-}" ] || [ ! -x "${pythonLocation}/bin/python3" ]; then
             echo "setup-python did not provide a usable pythonLocation"
@@ -119,17 +108,13 @@ jobs:
           runtime/python/bin/python3 -m pip install -r requirements-runtime.txt
           find runtime/python -type d \( -name "__pycache__" -o -name ".pytest_cache" \) -prune -exec rm -rf {} +
           find runtime/python -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
-          test -x runtime/python/bin/python3 || test -x runtime/python/bin/python
 
           NODE_BIN="$(command -v node)"
-          echo "Node bin: ${NODE_BIN}"
           cp "${NODE_BIN}" runtime/node/bin/node
           chmod +x runtime/node/bin/node
 
           PW_VERSION="$(node -p "try{require('./mcp-servers/playwright/node_modules/playwright/package.json').version}catch(e){''}")"
           REDNOTE_PW_VERSION="$(node -p "try{require('./mcp-servers/rednote/node_modules/playwright/package.json').version}catch(e){''}")"
-          echo "playwright version: ${PW_VERSION:-unknown}"
-          echo "rednote playwright version: ${REDNOTE_PW_VERSION:-unknown}"
 
           if [ -x "./mcp-servers/playwright/node_modules/.bin/playwright" ]; then
             PLAYWRIGHT_BROWSERS_PATH="$PWD/runtime/playwright-browsers" \
@@ -142,46 +127,9 @@ jobs:
           if [ -x "./mcp-servers/rednote/node_modules/.bin/playwright" ] && [ "${PW_VERSION}" != "${REDNOTE_PW_VERSION}" ]; then
             PLAYWRIGHT_BROWSERS_PATH="$PWD/runtime/playwright-browsers" \
               ./mcp-servers/rednote/node_modules/.bin/playwright install chromium --no-shell
-          elif [ -x "./mcp-servers/rednote/node_modules/.bin/playwright" ]; then
-            echo "Skip rednote playwright install (shared version: ${REDNOTE_PW_VERSION})"
-          else
-            echo "Rednote Playwright CLI not found under mcp-servers/rednote (skip extra browser install)"
           fi
+
           rm -rf runtime/playwright-browsers/mcp-chrome runtime/playwright-browsers/.links
-
-          stage_formula() {
-            local tool_name="$1"
-            local formula_name="$2"
-            local prefix_path
-            prefix_path="$(brew --prefix "${formula_name}" 2>/dev/null || true)"
-            if [ -z "${prefix_path}" ] || [ ! -d "${prefix_path}" ]; then
-              echo "Missing Homebrew formula '${formula_name}' for tool '${tool_name}'"
-              exit 1
-            fi
-            mkdir -p "runtime/tools/${tool_name}/payload"
-            rsync -aL "${prefix_path}/" "runtime/tools/${tool_name}/payload/"
-          }
-
-          stage_formula "pandoc" "pandoc"
-          stage_formula "poppler" "poppler"
-          stage_formula "tesseract" "tesseract"
-          stage_formula "qpdf" "qpdf"
-          stage_formula "pdftk" "pdftk-java"
-
-          if [ ! -d "/Applications/LibreOffice.app" ]; then
-            echo "LibreOffice.app not found under /Applications"
-            exit 1
-          fi
-          mkdir -p "runtime/tools/libreoffice/payload"
-          rsync -aL "/Applications/LibreOffice.app/" "runtime/tools/libreoffice/payload/LibreOffice.app/"
-
-          test -x runtime/tools/libreoffice/payload/LibreOffice.app/Contents/MacOS/soffice
-          test -x runtime/tools/pandoc/payload/bin/pandoc
-          test -x runtime/tools/poppler/payload/bin/pdftoppm
-          test -x runtime/tools/poppler/payload/bin/pdftotext
-          test -x runtime/tools/tesseract/payload/bin/tesseract
-          test -x runtime/tools/qpdf/payload/bin/qpdf
-          test -x runtime/tools/pdftk/payload/bin/pdftk
 
       - name: Install frontend dependencies
         shell: bash
@@ -193,22 +141,43 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Build macOS DMG/PKG (${{ matrix.arch }})
+      - name: Build runtime bundles and manifest (${{ matrix.arch }})
         shell: bash
         run: |
           cd "${APP_DIR}/frontend"
-          npm run electron:build -- --mac dmg pkg --${{ matrix.arch }}
+          APP_VERSION="$(node -p "require('./package.json').version")"
+          mkdir -p release/runtime-assets
+          npm run build:runtime-bundles -- \
+            --runtime-root ../runtime \
+            --out-dir ./release/runtime-assets \
+            --app-version "${APP_VERSION}" \
+            --platform darwin \
+            --arch "${{ matrix.arch }}"
+
+      - name: Build macOS app artifacts (${{ matrix.arch }})
+        shell: bash
+        run: |
+          cd "${APP_DIR}/frontend"
+          npm run build
+          npx electron-builder \
+            --mac \
+            --${{ matrix.arch }} \
+            --publish never \
+            --config.extraMetadata.runtimeBootstrap.githubRepo="${{ github.repository }}" \
+            --config.extraMetadata.runtimeBootstrap.releaseTagPrefix="v" \
+            --config.extraMetadata.runtimeBootstrap.manifestNameTemplate="runtime-manifest-darwin-${{ matrix.arch }}.json" \
+            --config.extraMetadata.runtimeBootstrap.installOptionalPackages=false
 
       - name: Generate checksums
         shell: bash
         run: |
           cd "${APP_DIR}/frontend/release"
           files=()
-          for p in *.dmg *.pkg *.zip; do
+          for p in *.dmg *.zip runtime-assets/*.tar.gz runtime-assets/*.json runtime-assets/*.sha256; do
             [ -e "$p" ] && files+=("$p")
           done
           if [ ${#files[@]} -eq 0 ]; then
-            echo "No macOS artifacts found in release/"
+            echo "No artifacts found in release/"
             exit 1
           fi
           shasum -a 256 "${files[@]}" > checksums.sha256
@@ -219,9 +188,25 @@ jobs:
           name: paimon-macos-${{ matrix.arch }}
           path: |
             **/frontend/release/*.dmg
-            **/frontend/release/*.pkg
             **/frontend/release/*.zip
             **/frontend/release/*.blockmap
             **/frontend/release/latest-mac.yml
             **/frontend/release/checksums.sha256
+            **/frontend/release/runtime-assets/*.tar.gz
+            **/frontend/release/runtime-assets/*.json
+            **/frontend/release/runtime-assets/*.sha256
           if-no-files-found: error
+
+      - name: Publish release assets (${{ matrix.arch }})
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            **/frontend/release/*.dmg
+            **/frontend/release/*.zip
+            **/frontend/release/checksums.sha256
+            **/frontend/release/runtime-assets/*.tar.gz
+            **/frontend/release/runtime-assets/*.json
+            **/frontend/release/runtime-assets/*.sha256
+          fail_on_unmatched_files: true
+

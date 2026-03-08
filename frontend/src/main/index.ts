@@ -1,7 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron'
+﻿import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron'
 import path from 'path'
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync } from 'fs'
 import { spawn, spawnSync, ChildProcess } from 'child_process'
+import { bootstrapManagedRuntimeForMac } from './runtimeBootstrap'
 
 let mainWindow: BrowserWindow | null = null
 let pythonProcess: ChildProcess | null = null
@@ -234,27 +235,29 @@ function seedPlaywrightBrowsersFromBundled(
   }
 }
 
-function getPythonCandidates(): PythonCandidate[] {
-  if (app.isPackaged) {
-    const bundledPython = getBundledPythonPath()
-    if (existsSync(bundledPython)) {
-      return [{ command: bundledPython, argsPrefix: [], label: 'bundled python' }]
-    }
-    return []
-  }
-
+function getPythonCandidates(packagedCandidates?: string[]): PythonCandidate[] {
   const candidates: PythonCandidate[] = []
 
-  const envPython = process.env.SKILLS_MCP_PYTHON || process.env.PYTHON
-  if (envPython) {
-    candidates.push({ command: envPython, argsPrefix: [], label: `env:${envPython}` })
-  }
+  if (app.isPackaged) {
+    const packagedList = Array.isArray(packagedCandidates) && packagedCandidates.length > 0
+      ? packagedCandidates
+      : [getBundledPythonPath()]
 
-  candidates.push({ command: 'python', argsPrefix: [], label: 'python' })
-  if (process.platform !== 'win32') {
-    candidates.push({ command: 'python3', argsPrefix: [], label: 'python3' })
+    for (const command of packagedList) {
+      candidates.push({ command, argsPrefix: [], label: `bundled:${command}` })
+    }
   } else {
-    candidates.push({ command: 'py', argsPrefix: ['-3'], label: 'py -3' })
+    const envPython = process.env.SKILLS_MCP_PYTHON || process.env.PYTHON
+    if (envPython) {
+      candidates.push({ command: envPython, argsPrefix: [], label: `env:${envPython}` })
+    }
+
+    candidates.push({ command: 'python', argsPrefix: [], label: 'python' })
+    if (process.platform !== 'win32') {
+      candidates.push({ command: 'python3', argsPrefix: [], label: 'python3' })
+    } else {
+      candidates.push({ command: 'py', argsPrefix: ['-3'], label: 'py -3' })
+    }
   }
 
   const seen = new Set<string>()
@@ -265,7 +268,6 @@ function getPythonCandidates(): PythonCandidate[] {
     return true
   })
 }
-
 function sanitizeBundledRuntimeEnv(env: NodeJS.ProcessEnv): string[] {
   const blockedExact = new Set([
     'PYTHONHOME',
@@ -405,6 +407,7 @@ function buildBackendEnv(
   runtimeRoot: string,
   bundledNodePath: string | null,
   playwrightBrowsersPath: string | null,
+  bundledToolsPathEntries: string[],
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -463,9 +466,15 @@ function buildBackendEnv(
     }
   }
 
+  if (bundledToolsPathEntries.length > 0) {
+    env.SKILLS_MCP_TOOLS_PATHS = bundledToolsPathEntries.join(path.delimiter)
+    for (const toolsPathEntry of bundledToolsPathEntries) {
+      env.PATH = prependPath(env.PATH, toolsPathEntry)
+    }
+  }
+
   return env
 }
-
 function resolveRuntimeRoot(): string {
   const override = (process.env.SKILLS_MCP_RUNTIME_ROOT || '').trim()
 
@@ -634,36 +643,68 @@ async function startPythonBackend(): Promise<{ ok: boolean; reason?: string }> {
   let bundledNodePath: string | null = null
   let bundledPlaywrightBrowsersPath: string | null = null
   let runtimePlaywrightBrowsersPath: string | null = getWindowsPlaywrightBrowsersPath()
-  if (app.isPackaged) {
-    bundledNodePath = getBundledNodePath()
-    if (!existsSync(bundledNodePath)) {
-      return {
-        ok: false,
-        reason: `Bundled Node runtime not found: ${bundledNodePath}. Package runtime/node before building.`,
-      }
-    }
+  let packagedPythonCandidates: string[] | undefined
+  let bundledToolsPathEntries: string[] = []
 
-    bundledPlaywrightBrowsersPath = getBundledPlaywrightBrowsersPath()
-    if (process.platform !== 'win32') {
-      if (!existsSync(bundledPlaywrightBrowsersPath)) {
+  if (app.isPackaged) {
+    if (process.platform === 'darwin') {
+      const bootstrap = await bootstrapManagedRuntimeForMac({ runtimeRoot, log: logBackendStartup })
+      if (!bootstrap.ok) {
         return {
           ok: false,
-          reason: `Bundled Playwright browsers not found: ${bundledPlaywrightBrowsersPath}. Package runtime/playwright-browsers before building.`,
+          reason: bootstrap.reason || 'Managed runtime bootstrap failed on macOS.',
         }
       }
-      runtimePlaywrightBrowsersPath = bundledPlaywrightBrowsersPath
+
+      packagedPythonCandidates = bootstrap.pythonCandidates
+      bundledNodePath = bootstrap.nodePath
+      runtimePlaywrightBrowsersPath = bootstrap.playwrightBrowsersPath
+      bundledPlaywrightBrowsersPath = bootstrap.playwrightBrowsersPath
+      bundledToolsPathEntries = bootstrap.toolsPathEntries
+
+      if (!bundledNodePath) {
+        return {
+          ok: false,
+          reason: 'Managed runtime bootstrap completed, but Node runtime is missing.',
+        }
+      }
+      if (!runtimePlaywrightBrowsersPath) {
+        return {
+          ok: false,
+          reason: 'Managed runtime bootstrap completed, but Playwright runtime is missing.',
+        }
+      }
     } else {
-      seedPlaywrightBrowsersFromBundled(bundledPlaywrightBrowsersPath, runtimePlaywrightBrowsersPath)
+      bundledNodePath = getBundledNodePath()
+      if (!existsSync(bundledNodePath)) {
+        return {
+          ok: false,
+          reason: `Bundled Node runtime not found: ${bundledNodePath}. Package runtime/node before building.`,
+        }
+      }
+
+      bundledPlaywrightBrowsersPath = getBundledPlaywrightBrowsersPath()
+      if (process.platform !== 'win32') {
+        if (!existsSync(bundledPlaywrightBrowsersPath)) {
+          return {
+            ok: false,
+            reason: `Bundled Playwright browsers not found: ${bundledPlaywrightBrowsersPath}. Package runtime/playwright-browsers before building.`,
+          }
+        }
+        runtimePlaywrightBrowsersPath = bundledPlaywrightBrowsersPath
+      } else {
+        seedPlaywrightBrowsersFromBundled(bundledPlaywrightBrowsersPath, runtimePlaywrightBrowsersPath)
+      }
     }
   }
 
-  const candidates = getPythonCandidates()
+  const candidates = getPythonCandidates(packagedPythonCandidates)
   if (candidates.length === 0) {
     if (app.isPackaged) {
-      const bundledPython = getBundledPythonPath()
+      const expectedPython = packagedPythonCandidates?.[0] || getBundledPythonPath()
       return {
         ok: false,
-        reason: `Bundled Python runtime not found: ${bundledPython}. Package runtime/python before building.`,
+        reason: `Bundled Python runtime not found: ${expectedPython}. Package runtime/python before building.`,
       }
     }
     return {
@@ -700,7 +741,7 @@ async function startPythonBackend(): Promise<{ ok: boolean; reason?: string }> {
       }`,
     )
   }
-  if (bundledPlaywrightBrowsersPath && existsSync(bundledPlaywrightBrowsersPath)) {
+  if (process.platform === 'win32' && bundledPlaywrightBrowsersPath && existsSync(bundledPlaywrightBrowsersPath)) {
     const bundledAssets = listPlaywrightAssets(bundledPlaywrightBrowsersPath)
     logBackendStartup(
       'info',
@@ -715,7 +756,13 @@ async function startPythonBackend(): Promise<{ ok: boolean; reason?: string }> {
     )
   }
 
-  const backendEnv = buildBackendEnv(selected, runtimeRoot, bundledNodePath, runtimePlaywrightBrowsersPath)
+  const backendEnv = buildBackendEnv(
+    selected,
+    runtimeRoot,
+    bundledNodePath,
+    runtimePlaywrightBrowsersPath,
+    bundledToolsPathEntries,
+  )
   let lastFailure = 'Backend startup did not complete.'
 
   for (let attempt = 1; attempt <= BACKEND_MAX_RETRIES; attempt += 1) {
@@ -979,6 +1026,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   stopPythonProcess('before-quit')
 })
+
 
 
 
